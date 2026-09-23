@@ -14,37 +14,90 @@ TypeScript MCP server for helping AI agents fetch, index, and search content fro
 - `data/index/`: default local JSON index location.
 - `data/cache/`: reserved for future HTTP/page cache implementations.
 
-## MCP Surface
+## MCP reference
 
-Tools:
+MCP clients launch the server locally and communicate over standard input and
+output (stdio). The server exposes no HTTP routes. See [Setup](#setup) for the
+launch command.
 
-- `ffhb_list_seasons`: list live FFHandball seasons and the competition type URLs available under each one.
-- `ffhb_list_regions`: list the organizing regions/leagues available in a season, with their season-specific navigation URLs.
-- `ffhb_list_departments`: list the organizing departments/committees available in a season, with their season-specific navigation URLs.
-- `ffhb_search_competitions`: search live FFHandball competitions with optional query, season URL, competition type, territory URL, and limit filters.
-- `ffhb_get_competition`: inspect one competition and expose metadata, its owning region or department, and available phase navigation items.
-- `ffhb_list_poules`: list poules for a competition, optionally restricted to a phase URL returned by `ffhb_get_competition`.
-- `ffhb_list_journees`: list journees for a poule URL returned by `ffhb_list_poules`.
-- `ffhb_get_standings`: get normalized standings for a poule URL returned by `ffhb_list_poules`.
-- `ffhb_list_matches`: list matches for a poule, optionally restricted to a journee URL returned by `ffhb_list_journees`.
-- `ffhb_get_match`: get structured match details from a canonical `matchUrl`, using the match sheet PDF when available and HTML as fallback. Both `players` and `staff` are grouped as `{ "home": [...], "away": [...] }`; each side is an empty array when no entries are available. Entries retain their `teamSide` fields and player IDs.
-- `ffhb_fetch_page`: fetch and parse a single FFHandball page.
-- `ffhb_index_url`: fetch one page and optionally shallow-index same-site links found on it.
-- `ffhb_search_index`: search the local page index.
+### Tools
 
-Player entries use `firstName` for the given name and `lastName` for the family name.
-HTML name fields take precedence over display labels; PDF names are split using
-FFHB's uppercase-family-name convention. If a display name has no reliable split,
-it is preserved in `firstName` and `lastName` is empty. Search includes both fields.
+Discover tools with `tools/list` and invoke them with `tools/call`. Each
+successful call returns a JSON object in `structuredContent` and the same JSON
+as text in `content`. String arguments must be nonempty unless a longer
+minimum is specified. URL arguments are subject to the configured URL policy.
 
-Resources:
+| Tool | Required arguments | Optional arguments and defaults | Response |
+| --- | --- | --- | --- |
+| `ffhb_list_seasons` | None | None | `seasons` with live season URLs and available competition types, plus `warnings`. |
+| `ffhb_list_regions` | None | `seasonUrl` from the season list. Defaults to the live current season. | Resolved `seasonUrl`, organizing leagues in `regions`, and `warnings`. |
+| `ffhb_list_departments` | None | `seasonUrl` from the season list. Defaults to the live current season. | Resolved `seasonUrl`, organizing committees in `departments`, and `warnings`. |
+| `ffhb_search_competitions` | None | `query` (omit for no text filter), `seasonUrl` (defaults to the territory's season or the live current season), `competitionType` (a label from season navigation, defaults to the territory's type or all available types), `territoryUrl` (omit to search all applicable territories), and integer `limit` (1–50, default 10). | `query`, resolved `filters`, competition `results` with canonical URLs, `complete`, and `warnings`. |
+| `ffhb_get_competition` | `competitionUrl` | None | `competition` metadata including its region or department when available, `phases` with URLs, and `warnings`. |
+| `ffhb_list_poules` | `competitionUrl` | `phaseUrl` from the competition details. Defaults to all poules in the competition. | `competition`, resolved `filters`, `poules` with URLs, and `warnings`. |
+| `ffhb_list_journees` | `pouleUrl` | None | `competition`, `poule`, resolved `filters`, `journees` (matchdays) with URLs, and `warnings`. |
+| `ffhb_get_standings` | `pouleUrl` | None | `competition`, `poule`, resolved `filters`, normalized `standings`, and `warnings`. |
+| `ffhb_list_matches` | `pouleUrl` | `journeeUrl` from the poule's journee list. Defaults to all listed journees for the poule. | `competition`, `poule`, resolved `filters`, `matches` with URLs, and `warnings`. |
+| `ffhb_get_match` | `matchUrl` | None | Public match details from the match sheet PDF when available, with HTML as fallback. Includes teams, players, staff, source URLs, and warnings. |
+| `ffhb_fetch_page` | `url` (absolute or relative) | None | Compact page summary. The page is fetched and parsed without storing it. |
+| `ffhb_index_url` | None | `url` (absolute or relative, defaults to `FFHB_BASE_URL`, which defaults to `https://www.ffhandball.fr`), and integer `maxLinkedPages` (0–25, default 0). | Persists the requested page and optionally pages from its direct same-site links. Returns `indexedCount` and compact summaries in `pages`. |
+| `ffhb_search_index` | `query` (at least two characters) | Integer `limit` (1–20, default 5). | `query` and local index `hits` with URL, title, score, and snippets. |
 
-- `ffhb://index/stats`: index metadata and counts.
-- `ffhb://page/{encodedUrl}`: indexed page content by encoded URL.
+Compact page summaries include `url`, `title`, `fetchedAt`, `source`,
+`textPreview` (up to 1,200 characters), and `linkCount`.
 
-Prompt:
+Both `players` and `staff` in match details are grouped as
+`{ "home": [...], "away": [...] }`, with empty arrays for sides without entries.
+Entries retain their `teamSide` fields and player IDs where available.
+Player entries use `firstName` for the given name and `lastName` for the family
+name. HTML name fields take precedence over display labels. PDF names are split
+using FFHB's uppercase-family-name convention. If a display name has no reliable
+split, it is preserved in `firstName` and `lastName` is empty. Search includes
+both fields.
 
-- `ffhb-research-plan`: starts a focused research workflow around the indexed FFHandball data.
+### Resources
+
+Read resources with `resources/read`. The response contains an
+`application/json` content item with the JSON in its `text` field.
+
+- `ffhb://index/stats` appears in `resources/list`. It returns `pageCount` and
+  `lastUpdatedAt` (null when the index is empty).
+- `ffhb://page/{encodedUrl}` appears in `resources/templates/list`. The template
+  has no listing callback, so individual indexed pages do not appear in
+  `resources/list`. Encode the entire indexed page URL as one URI component,
+  for example with JavaScript's `encodeURIComponent(url)`. For
+  `https://www.ffhandball.fr/competitions/`, read
+  `ffhb://page/https%3A%2F%2Fwww.ffhandball.fr%2Fcompetitions%2F`. The server
+  decodes the component and looks up that URL in the local index. The response
+  contains the indexed page's full text, links, and metadata. If the page is
+  missing, the JSON is `{"error":"Page is not indexed","url":"<decoded URL>"}`.
+
+### Prompt
+
+Discover `ffhb-research-plan` with `prompts/list` and retrieve it with
+`prompts/get`. Pass `topic` as a required string of at least two characters.
+The prompt returns a user message that directs the client to search the local
+index, index a relevant FFHandball page if results are missing or stale, and
+cite page URLs in the answer.
+
+### Example from seasons to matches
+
+Use each returned `url` as-is in the next call. The placeholders below refer
+to values from the preceding results.
+
+1. Call `ffhb_list_seasons` with `{}` and pick a season from `seasons`.
+2. Call `ffhb_search_competitions` with `{"seasonUrl":"<season url>"}` and pick
+   a competition from `results`.
+3. Call `ffhb_get_competition` with `{"competitionUrl":"<competition url>"}`
+   to inspect its phases.
+4. Call `ffhb_list_poules` with
+   `{"competitionUrl":"<competition url>","phaseUrl":"<phase url>"}` and pick a
+   poule from `poules`. Omit `phaseUrl` to include all phases.
+5. Call `ffhb_list_journees` with `{"pouleUrl":"<poule url>"}` and pick a
+   journee from `journees`.
+6. Call `ffhb_list_matches` with `{"pouleUrl":"<poule url>","journeeUrl":"<journee url>"}`
+   and pick a match from `matches`.
+7. Call `ffhb_get_match` with `{"matchUrl":"<match url>"}` for the match sheet details.
 
 ### Regions, departments, and seasons
 
@@ -81,7 +134,7 @@ Search returns `complete: false` when an individual territory cannot be fetched 
 interpreted, retaining results from other territories and warnings naming the
 failed territory and URL. A failure to establish the season or its territory list
 is an error. `complete: true` means all requested sources were covered; `limit`
-still caps the number of returned matches. Broad searches can therefore take
+still caps the number of returned competitions. Broad searches can therefore take
 longer than searches restricted to one territory.
 
 ## Setup
